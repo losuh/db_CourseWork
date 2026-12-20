@@ -1,0 +1,242 @@
+name: citibike
+
+x-check: &check
+  interval: 15s
+  timeout: 10s
+  retries: 8
+  start_period: 30s
+
+x-airflow-env: &airflow-env
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__CORE__PARALLELISM: "4"
+  AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+  AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api:8080/execution/
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER}:${AIRFLOW_DB_PASSWORD}@postgres:5432/${AIRFLOW_DB}
+  AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?set AIRFLOW_FERNET_KEY}
+  AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?set AIRFLOW_JWT_SECRET}
+  AIRFLOW__API__SECRET_KEY: ${AIRFLOW_API_SECRET:?set AIRFLOW_API_SECRET}
+  AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: ${AIRFLOW_USER}:admin
+  AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+
+x-task-env: &task-env
+  <<: *airflow-env
+  AIRFLOW_CONN_SOURCE_POSTGRES: >-
+    {"conn_type":"postgres","host":"postgres","port":5432,"schema":"${SOURCE_DB}",
+    "login":"${LOADER_USER}","password":"${LOADER_PASSWORD}"}
+  AIRFLOW_CONN_MINIO: >-
+    {"conn_type":"aws","login":"${MINIO_ACCESS_KEY}","password":"${MINIO_SECRET_KEY}",
+    "extra":{"endpoint_url":"http://minio:9000","region_name":"us-east-1",
+    "config_kwargs":{"s3":{"addressing_style":"path"}}}}
+  AIRFLOW_CONN_CLICKHOUSE: >-
+    {"conn_type":"http","host":"clickhouse","port":8123,"schema":"http",
+    "login":"${CLICKHOUSE_USER}","password":"${CLICKHOUSE_PASSWORD}",
+    "extra":{"X-ClickHouse-Database":"${CLICKHOUSE_DB}"}}
+  MINIO_BUCKET: ${MINIO_BUCKET:?set MINIO_BUCKET}
+
+x-airflow: &airflow
+  image: apache/airflow:3.4.1
+  environment: *airflow-env
+  volumes:
+    - airflow_logs:/opt/airflow/logs
+    - ./dags:/opt/airflow/dags:ro
+  depends_on:
+    airflow-init:
+      condition: service_completed_successfully
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: &pg-image postgres:16.14-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      AIRFLOW_DB: ${AIRFLOW_DB:?set AIRFLOW_DB}
+      AIRFLOW_DB_USER: ${AIRFLOW_DB_USER:?set AIRFLOW_DB_USER}
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:?set AIRFLOW_DB_PASSWORD}
+      SOURCE_DB: ${SOURCE_DB:?set SOURCE_DB}
+      SOURCE_USER: ${SOURCE_USER:?set SOURCE_USER}
+      SOURCE_PASSWORD: ${SOURCE_PASSWORD:?set SOURCE_PASSWORD}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/01-databases.sql:/docker-entrypoint-initdb.d/01-databases.sql:ro
+    healthcheck:
+      <<: *check
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$AIRFLOW_DB_PASSWORD" psql -h postgres -U "$$AIRFLOW_DB_USER" -d "$$AIRFLOW_DB" -c 'SELECT 1' &&
+          PGPASSWORD="$$SOURCE_PASSWORD" psql -h postgres -U "$$SOURCE_USER" -d "$$SOURCE_DB" -c 'SELECT 1'
+
+  minio:
+    image: &minio-image ghcr.io/coollabsio/minio:RELEASE.2025-10-15T17-29-55Z@sha256:69b55a1c1c5dc285ce04db96689f5b2102317fc77a50680a1874ca6efd1c87f9
+    command: server /data --console-address ":9001"
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
+    ports:
+      - "127.0.0.1:${MINIO_PORT}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      <<: *check
+      test: ["CMD-SHELL", 'MC_HOST_local="http://$$MINIO_ROOT_USER:$$MINIO_ROOT_PASSWORD@127.0.0.1:9000" mc ready local']
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.3.78.119
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:?set CLICKHOUSE_DB}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD}
+    ports:
+      - "127.0.0.1:${CLICKHOUSE_HTTP_PORT}:8123"
+      - "127.0.0.1:${CLICKHOUSE_NATIVE_PORT}:9000"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    healthcheck:
+      <<: *check
+      test: ["CMD-SHELL", 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" --database "$$CLICKHOUSE_DB" --query "SELECT 1"']
+
+  postgres-init:
+    image: *pg-image
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${SOURCE_DB}
+      SOURCE_USER: ${SOURCE_USER}
+      LOADER_USER: ${LOADER_USER:?set LOADER_USER}
+      LOADER_PASSWORD: ${LOADER_PASSWORD:?set LOADER_PASSWORD}
+      RENTAL_APP_PASSWORD: ${RENTAL_APP_PASSWORD:-}
+      RENTAL_HISTORY_ROWS: ${RENTAL_HISTORY_ROWS:-999}
+    volumes:
+      - ./docker/postgres/loader.sql:/loader.sql:ro
+      - ./docker/postgres/analytics.sql:/analytics.sql:ro
+      - ./docker/postgres/rental.sql:/rental.sql:ro
+      - ./docker/postgres/rental_seed.sql:/rental_seed.sql:ro
+    command:
+      - sh
+      - -ec
+      - |
+        psql -X -v ON_ERROR_STOP=1 -1 -f /loader.sql
+        psql -X -v ON_ERROR_STOP=1 -1 -f /analytics.sql
+        psql -X -v ON_ERROR_STOP=1 -1 -f /rental.sql -f /rental_seed.sql
+        PGPASSWORD="$$LOADER_PASSWORD" psql -U "$$LOADER_USER" -c 'SELECT 1'
+        if [ -n "$$RENTAL_APP_PASSWORD" ]; then
+          PGPASSWORD="$$RENTAL_APP_PASSWORD" psql -U app_user -c 'SELECT count(*) FROM rental.trips'
+        fi
+
+  clickhouse-init:
+    image: clickhouse/clickhouse-server:26.3.78.119
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:?set CLICKHOUSE_DB}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD}
+    volumes:
+      - ./docker/clickhouse/analytics.sql:/analytics.sql:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        clickhouse-client --host clickhouse --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" --database "$$CLICKHOUSE_DB" --multiquery < /analytics.sql
+
+  minio-init:
+    image: *minio-image
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MC_HOST_store: http://${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}@minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?set MINIO_ACCESS_KEY}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?set MINIO_SECRET_KEY}
+      MINIO_BUCKET: ${MINIO_BUCKET}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        mc mb --ignore-existing "store/$$MINIO_BUCKET"
+        cat > /tmp/loader.json <<EOF
+        {"Version":"2012-10-17","Statement":[
+          {"Effect":"Allow","Action":["s3:ListBucket","s3:GetBucketLocation","s3:ListBucketMultipartUploads"],"Resource":["arn:aws:s3:::$$MINIO_BUCKET"]},
+          {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:AbortMultipartUpload","s3:ListMultipartUploadParts"],"Resource":["arn:aws:s3:::$$MINIO_BUCKET/*"]}
+        ]}
+        EOF
+        mc admin policy create store citibike-loader /tmp/loader.json
+        mc admin user add store "$$MINIO_ACCESS_KEY" "$$MINIO_SECRET_KEY"
+        mc admin policy attach store citibike-loader --user "$$MINIO_ACCESS_KEY"
+
+  airflow-init:
+    <<: *airflow
+    restart: "no"
+    depends_on:
+      postgres-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+      clickhouse-init:
+        condition: service_completed_successfully
+    command: db migrate
+
+  airflow-api:
+    <<: *airflow
+    environment:
+      <<: *task-env
+      AIRFLOW_PASSWORD: ${AIRFLOW_PASSWORD:?set AIRFLOW_PASSWORD}
+      AIRFLOW_USER: ${AIRFLOW_USER:?set AIRFLOW_USER}
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/passwords.json
+    command:
+      - bash
+      - -ec
+      - |
+        umask 077
+        python -c 'import json, os; json.dump({os.environ["AIRFLOW_USER"]: os.environ["AIRFLOW_PASSWORD"]}, open("/opt/airflow/passwords.json", "w"))'
+        exec airflow api-server
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT}:8080"
+    healthcheck:
+      <<: *check
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import json, sys, urllib.request as http;
+          health = json.load(http.urlopen("http://127.0.0.1:8080/api/v2/monitor/health", timeout=5));
+          sys.exit(health["metadatabase"]["status"] != "healthy")
+
+  airflow-scheduler:
+    <<: *airflow
+    environment: *task-env
+    command: scheduler
+    healthcheck:
+      <<: *check
+      test: ["CMD", "curl", "-fsS", "http://localhost:8974/health"]
+
+  airflow-dag-processor:
+    <<: *airflow
+    command: dag-processor
+    healthcheck:
+      <<: *check
+      test: ["CMD", "airflow", "jobs", "check", "--job-type", "DagProcessorJob", "--local"]
+
+  airflow-triggerer:
+    <<: *airflow
+    command: triggerer
+    healthcheck:
+      <<: *check
+      test: ["CMD", "airflow", "jobs", "check", "--job-type", "TriggererJob", "--local"]
+
+volumes:
+  postgres_data:
+  minio_data:
+  clickhouse_data:
+  airflow_logs:
