@@ -5,11 +5,14 @@ SELECT * FROM synthetic.station_inventory ORDER BY free_docks, station_id;
 SELECT * FROM synthetic.open_trip_details ORDER BY started_at;
 
 -- 3. Clients with at least five paid trips.
-SELECT u.user_id, u.email, count(*) AS paid_trips, sum(p.amount) AS spent
-FROM synthetic.users AS u JOIN synthetic.trips AS t USING (user_id)
-JOIN synthetic.payments AS p USING (trip_id)
-GROUP BY u.user_id HAVING count(*) >= 5
-ORDER BY spent DESC, u.user_id;
+WITH paid_riders AS (
+    SELECT t.user_id, count(*) AS paid_trips, sum(p.amount) AS spent
+    FROM synthetic.trips AS t JOIN synthetic.payments AS p USING (trip_id)
+    GROUP BY t.user_id HAVING count(*) >= 5
+)
+SELECT u.user_id, u.email, r.paid_trips, r.spent
+FROM paid_riders AS r JOIN synthetic.users AS u USING (user_id)
+ORDER BY r.spent DESC, u.user_id;
 
 -- 4. Clients eligible to start an additional trip.
 SELECT user_id, email FROM synthetic.users AS u WHERE is_active

@@ -23,8 +23,6 @@ CSV_FIELDS = TRIP_FIELDS + (
 GBFS_COLLECTIONS = {
     "station_information": "stations",
     "station_status": "stations",
-    "system_regions": "regions",
-    "vehicle_types": "vehicle_types",
 }
 
 GBFS_FIELDS = {
@@ -37,8 +35,6 @@ GBFS_FIELDS = {
         "num_ebikes_available", "num_bikes_disabled", "num_docks_disabled",
         "num_scooters_available", "num_scooters_unavailable", "is_installed", "is_renting", "is_returning",
     ),
-    "system_regions": ("region_id", "name"),
-    "vehicle_types": ("vehicle_type_id", "form_factor", "propulsion_type", "max_range_meters"),
 }
 
 

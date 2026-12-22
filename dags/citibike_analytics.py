@@ -293,17 +293,6 @@ def write_gbfs(ch, feed, batch, entries, observed):
                   "batch_id, gbfs_id, observed_at, last_reported, bikes_available, docks_available, "
                   "ebikes_available, bikes_disabled, docks_disabled, is_installed, is_renting, is_returning",
                   ((batch, *row) for row in rows))
-    elif feed == "system_regions":
-        rows = [(required_text(row["region_id"]), required_text(row["name"])) for row in entries]
-        unique_keys(rows)
-        ch.insert("regions_data", "batch_id, region_code, name, observed_at",
-                  ((batch, *row, observed) for row in rows))
-    elif feed == "vehicle_types":
-        rows = [(required_text(row["vehicle_type_id"]), required_text(row["form_factor"]),
-                 required_text(row["propulsion_type"]), row.get("max_range_meters")) for row in entries]
-        unique_keys(rows)
-        ch.insert("gbfs_vehicle_types_data", "batch_id, vehicle_type_id, form_factor, propulsion_type, "
-                  "max_range_meters, observed_at", ((batch, *row, observed) for row in rows))
     else:
         raise ValueError(f"Unsupported GBFS feed: {feed}")
 

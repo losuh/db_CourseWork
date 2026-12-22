@@ -1,9 +1,13 @@
--- Build a standalone performance sample in this session. The operational
--- synthetic tables stay at the demo size.
+-- Override the sample size with psql -v benchmark_rows=200000.
+\if :{?benchmark_rows}
+\else
+\set benchmark_rows 100000
+\endif
+
 CREATE TEMP TABLE benchmark_trips AS
 WITH history AS (
     SELECT i, timestamptz '2012-01-01 07:00 UTC' + (i - 1) * interval '22 minutes' AS started_at
-    FROM generate_series(1, 100000) AS x(i)
+    FROM generate_series(1, :'benchmark_rows'::integer) AS x(i)
 )
 SELECT i::bigint AS trip_id, (1 + (i - 1) % 995)::bigint AS user_id,
        (1 + (i - 1) % 500)::bigint AS bicycle_id, (1 + i % 2)::bigint AS tariff_id,

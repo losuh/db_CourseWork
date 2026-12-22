@@ -74,22 +74,6 @@ CREATE TABLE IF NOT EXISTS station_status_data (
 PARTITION BY toYYYYMM(observed_at)
 ORDER BY (observed_at, gbfs_id, batch_id);
 
-CREATE TABLE IF NOT EXISTS regions_data (
-    batch_id UUID,
-    region_code String,
-    name String,
-    observed_at DateTime64(3, 'UTC')
-) ENGINE = MergeTree ORDER BY (region_code, observed_at, batch_id);
-
-CREATE TABLE IF NOT EXISTS gbfs_vehicle_types_data (
-    batch_id UUID,
-    vehicle_type_id String,
-    form_factor LowCardinality(String),
-    propulsion_type LowCardinality(String),
-    max_range_meters Nullable(Float64),
-    observed_at DateTime64(3, 'UTC')
-) ENGINE = MergeTree ORDER BY (vehicle_type_id, observed_at, batch_id);
-
 -- Only completed batches are visible to reports. The CSV time columns hold
 -- New York wall-clock values, encoded on a UTC axis without a timezone shift.
 CREATE VIEW IF NOT EXISTS trips AS
@@ -119,16 +103,6 @@ ORDER BY gbfs_id LIMIT 1 BY gbfs_id;
 CREATE VIEW IF NOT EXISTS station_status AS
 SELECT * EXCEPT batch_id FROM station_status_data
 WHERE batch_id IN (SELECT batch_id FROM publications FINAL WHERE feed = 'station_status');
-
-CREATE VIEW IF NOT EXISTS regions AS
-SELECT * EXCEPT batch_id FROM regions_data
-WHERE batch_id IN (SELECT batch_id FROM publications FINAL WHERE feed = 'system_regions')
-ORDER BY observed_at DESC LIMIT 1 BY region_code;
-
-CREATE VIEW IF NOT EXISTS gbfs_vehicle_types AS
-SELECT * EXCEPT batch_id FROM gbfs_vehicle_types_data
-WHERE batch_id IN (SELECT batch_id FROM publications FINAL WHERE feed = 'vehicle_types')
-ORDER BY observed_at DESC LIMIT 1 BY vehicle_type_id;
 
 -- Forecast sums contributions from all selected batches, including overlapping slots.
 CREATE VIEW IF NOT EXISTS station_flow_15m_published AS

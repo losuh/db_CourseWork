@@ -13,8 +13,6 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-from psycopg.errors import UniqueViolation
-
 sys.path.insert(0, str(Path("/opt/airflow/dags") if Path("/opt/airflow/dags").is_dir()
                        else Path(__file__).resolve().parents[1] / "dags"))
 from citibike_analytics import (
@@ -192,6 +190,7 @@ class AnalyticsTest(unittest.TestCase):
             FROM staging.gbfs_station_status WHERE batch_id = %s
         """, (batch,)).fetchall(), [(4, 3, 1)])
         self.assertEqual(stage_gbfs(self.conn, source, "fixture", "station_status", "fixture/status"), batch)
+        self.assertEqual(source.downloads, 1)
         insert = self.target.insert
 
         def lose_publication_response(table, columns, rows):
@@ -210,44 +209,6 @@ class AnalyticsTest(unittest.TestCase):
         self.assertEqual(self.target.rows("""
             SELECT bikes_available, docks_available, ebikes_available FROM station_status
         """), [{"bikes_available": 4, "docks_available": 3, "ebikes_available": 1}])
-
-    def test_gbfs_vehicle_types_catalog_is_published(self):
-        source = FixtureGbfs({"data": {"vehicle_types": [
-            {"vehicle_type_id": "type-1", "form_factor": "bicycle", "propulsion_type": "electric_assist",
-             "max_range_meters": 40000},
-        ]}})
-        batch = stage_gbfs(self.conn, source, "fixture", "vehicle_types", "fixture/vehicle-types")
-        self.assertEqual(self.conn.execute("""
-            SELECT vehicle_type_id, form_factor, propulsion_type, max_range_meters
-            FROM staging.gbfs_vehicle_types WHERE batch_id = %s
-        """, (batch,)).fetchall(), [("type-1", "bicycle", "electric_assist", 40000)])
-        publish_staged_batch(self.conn, self.target, batch)
-        self.assertEqual(self.target.rows("""
-            SELECT vehicle_type_id, form_factor, propulsion_type, max_range_meters FROM gbfs_vehicle_types
-        """), [{"vehicle_type_id": "type-1", "form_factor": "bicycle", "propulsion_type": "electric_assist",
-                 "max_range_meters": 40000}])
-
-    def test_regions_have_source_columns_and_batch_metadata(self):
-        regions = [("70", "JC District"), ("71", "NYC District"), ("158", "8D"), ("185", "Bronx"),
-                   ("189", "IC HQ"), ("190", "testzone"), ("311", "Hoboken District")]
-        source = FixtureGbfs({"data": {"regions": [{"region_id": code, "name": name} for code, name in regions]},
-                              "last_updated": 1797928099, "ttl": 60, "version": "2.3"})
-        key = f"fixture/regions/{uuid4()}"
-        batch = stage_gbfs(self.conn, source, "fixture", "system_regions", key)
-        self.assertEqual(stage_gbfs(self.conn, source, "fixture", "system_regions", key), batch)
-        self.assertEqual(source.downloads, 1)
-        self.assertEqual(self.conn.execute("""
-            SELECT last_updated, ttl, version, row_count FROM staging.batches WHERE object_key = %s
-        """, (key,)).fetchall(), [(1797928099, 60, "2.3", 7)])
-        self.assertEqual(self.conn.execute("""
-            SELECT region_id, name, pg_typeof(region_id)::text
-            FROM staging.gbfs_system_regions WHERE batch_id = %s ORDER BY row_number
-        """, (batch,)).fetchall(), [(code, name, "text") for code, name in regions])
-        with self.assertRaises(UniqueViolation):
-            self.conn.execute("INSERT INTO staging.gbfs_system_regions VALUES (%s, 1, 'other', 'Other')",
-                              (batch,))
-        publish_staged_batch(self.conn, self.target, batch)
-        self.assertEqual(self.target.rows("SELECT count() AS n FROM regions")[0]["n"], 7)
 
     def test_invalid_station_coordinates_prevent_publication(self):
         source = FixtureGbfs({"data": {"stations": [

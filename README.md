@@ -109,13 +109,15 @@ docker compose exec airflow-scheduler airflow dags unpause citibike_gbfs_raw
 docker compose exec -T airflow-scheduler airflow backfill create --dag-id citibike_trips_raw --from-date 2026-01-01T00:00:00Z --to-date 2026-01-01T00:00:00Z --max-active-runs 1 --reprocess-behavior completed
 ```
 
-**Станции, регионы и типы велосипедов.** Адреса берутся из [каталога GBFS](https://gbfs.citibikenyc.com/gbfs/2.3/gbfs.json). Сохраняем исходные JSON без преобразования. Для `station_status` имя файла обозначает начало фактической четверти часа, для `station_information`, `system_regions` и `vehicle_types` — начало суток UTC. Точный момент получения хранится в метаданных `ingested_at`, время источника — в `source_last_updated`. Повторный запуск в том же интервале использует существующий снимок. После сбора `load_postgres` сохраняет записи из JSON в таблицах `staging.gbfs_*`. Затем `publish_snapshots` читает эти партии из PostgreSQL и публикует их в ClickHouse. Для регулярного сбора Docker и Airflow должны работать.
+**Профили и статусы станций.** Адреса берутся из [каталога GBFS](https://gbfs.citibikenyc.com/gbfs/2.3/gbfs.json). Сохраняем исходные JSON без преобразования. DAG запускается каждые 15 минут. Новый снимок `station_status` сохраняется для каждой фактической четверти часа, а `station_information` — один раз за сутки UTC. Точный момент получения хранится в метаданных `ingested_at`, время источника — в `source_last_updated`. Повторный запуск использует сохранённый снимок. В рамках того же запуска `load_postgres` загружает снимки в PostgreSQL, а `publish_snapshots` публикует новые партии в ClickHouse.
 
 Результаты видны в [MinIO](http://127.0.0.1:9001) в бакете `citibike`, префикс `raw/`. Автоматического удаления RAW нет.
 
 ## Схемы проекта
 
 При чистой инициализации `staging` и ClickHouse `analytics` создаются пустыми, а `synthetic` получает демонстрационные данные из [synthetic_seed.sql](docker/postgres/synthetic_seed.sql).
+
+Схему ClickHouse при чистом запуске целиком создаёт [analytics.sql](docker/clickhouse/analytics.sql). Для GBFS она создаёт объекты только для сведений о станциях и снимков их состояния.
 
 Для заполнения `staging` из сохранённых ZIP запускайте DAG `citibike_analytics` с параметром `month` для каждого нужного месяца. Параметры `gbfs_date_from` и `gbfs_date_to` выбирают диапазон снимков GBFS по датам UTC включительно. При пустых границах обрабатываются все сохранённые снимки. Партии с уже обработанным ETag переиспользуются. Формат партий и порядок публикации описаны в [ANALYTICS.md](ANALYTICS.md).
 

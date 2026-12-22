@@ -7,7 +7,7 @@ SET ROLE :"owner";
 CREATE TABLE IF NOT EXISTS staging.batches (
     batch_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     feed text NOT NULL CHECK (feed IN (
-        'trips', 'station_information', 'station_status', 'system_regions', 'vehicle_types'
+        'trips', 'station_information', 'station_status'
     )),
     publication_key text NOT NULL,
     object_key text NOT NULL,
@@ -77,27 +77,9 @@ CREATE TABLE IF NOT EXISTS staging.gbfs_station_status (
     PRIMARY KEY (batch_id, row_number)
 );
 
-CREATE TABLE IF NOT EXISTS staging.gbfs_system_regions (
-    batch_id bigint NOT NULL REFERENCES staging.batches,
-    row_number integer NOT NULL CHECK (row_number > 0),
-    region_id text NOT NULL CHECK (region_id <> ''),
-    name text NOT NULL CHECK (name <> ''),
-    PRIMARY KEY (batch_id, row_number)
-);
-
-CREATE TABLE IF NOT EXISTS staging.gbfs_vehicle_types (
-    batch_id bigint NOT NULL REFERENCES staging.batches,
-    row_number integer NOT NULL CHECK (row_number > 0),
-    vehicle_type_id text NOT NULL CHECK (vehicle_type_id <> ''),
-    form_factor text NOT NULL,
-    propulsion_type text NOT NULL,
-    max_range_meters double precision,
-    PRIMARY KEY (batch_id, row_number)
-);
-
 GRANT USAGE ON SCHEMA staging TO :"loader";
 GRANT SELECT, INSERT ON staging.batches, staging.citibike_trips, staging.gbfs_station_information,
-    staging.gbfs_station_status, staging.gbfs_system_regions, staging.gbfs_vehicle_types TO :"loader";
+    staging.gbfs_station_status TO :"loader";
 GRANT UPDATE (row_count) ON staging.batches TO :"loader";
 
 RESET ROLE;
