@@ -27,7 +27,10 @@ WITH history AS (
     FROM generate_series(1, :history_rows) AS x(i)
 ), completed AS (
     INSERT INTO trips (user_id, bicycle_id, tariff_id, start_station_id, end_station_id, started_at, ended_at)
-    SELECT 1 + (i - 1) % 995, history.bicycle_id, b.type_id, 1 + (i - 1) % 50,
+    -- Give the first three riders four extra trips each for the repeat-rider report.
+    SELECT CASE WHEN i BETWEEN 981 AND 992 THEN 1 + (i - 981) % 3
+                ELSE 1 + (i - 1) % 995 END,
+           history.bicycle_id, b.type_id, 1 + (i - 1) % 50,
            1 + (i + 11) % 50, started_at, started_at + duration
     FROM history JOIN bicycles AS b USING (bicycle_id)
     RETURNING *
