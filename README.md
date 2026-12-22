@@ -1,6 +1,6 @@
 # Citi Bike · локальная инфраструктура
 
-Docker Compose запускает Apache Airflow, PostgreSQL, MinIO и ClickHouse в одной сети `citibike_default`. Конфигурация рассчитана на локальную разработку. Порты опубликованы только на `127.0.0.1`.
+Docker Compose запускает API учебного проката, Apache Airflow, PostgreSQL, MinIO и ClickHouse в одной сети `citibike_default`. Конфигурация рассчитана на локальную разработку. Порты опубликованы только на `127.0.0.1`.
 
 ## Запуск
 
@@ -26,7 +26,7 @@ docker compose up -d --wait --wait-timeout 240
 docker compose ps -a
 ```
 
-При первом запуске Docker скачает образы. PostgreSQL создаст две базы с отдельными владельцами. В базе `citibike` сервис `postgres-init` создаёт схемы `staging` для реальных источников и `synthetic` для учебного проката. `clickhouse-init` создаёт таблицы и представления базы `analytics`, `minio-init` создаёт бакет и ключ, а `airflow-init` подготавливает метаданные Airflow. Ожидается **семь контейнеров healthy** и **четыре init-контейнера Exited (0)**. При повторном запуске данные сохраняются.
+При первом запуске Docker скачает образы. PostgreSQL создаст две базы с отдельными владельцами. В базе `citibike` сервис `postgres-init` создаёт схемы `staging` и `synthetic`, применяет миграцию проката и загружает начальные данные. `clickhouse-init` создаёт таблицы и представления базы `analytics`, `minio-init` создаёт бакет и ключ, а `airflow-init` подготавливает метаданные Airflow. API проката ждёт успешного `postgres-init`. Ожидается **восемь контейнеров healthy** и **четыре init-контейнера Exited (0)**. При повторном запуске данные сохраняются.
 
 ## Адреса и доступ
 
@@ -34,6 +34,7 @@ docker compose ps -a
 
 | Сервис | С компьютера | Внутри Docker | Параметры в `.env` |
 |---|---|---|---|
+| API учебного проката | [Swagger UI](http://127.0.0.1:8081/docs) | `rental-api:8080` | `RENTAL_API_PORT`, `RENTAL_APP_PASSWORD` |
 | Airflow UI и API | [127.0.0.1:8080](http://127.0.0.1:8080) | `airflow-api:8080` | `AIRFLOW_USER`, `AIRFLOW_PASSWORD` |
 | PostgreSQL, учебный прокат | `127.0.0.1:5433` | `postgres:5432` | `SOURCE_DB`, `app_user`, `RENTAL_APP_PASSWORD` |
 | PostgreSQL, метаданные Airflow | `127.0.0.1:5433` | `postgres:5432` | `AIRFLOW_DB`, `AIRFLOW_DB_USER`, `AIRFLOW_DB_PASSWORD` |
@@ -53,6 +54,20 @@ docker compose ps -a
 - [SYNTHETIC.md](SYNTHETIC.md) описывает учебный прокат в PostgreSQL, операции и проверку требований по БД.
 - [ANALYTICS.md](ANALYTICS.md) описывает таблицы и отчёты ClickHouse, правила очистки и загрузку за выбранный месяц.
 - [SUMMARY.md](SUMMARY.md) описывает план курсового проекта.
+
+## Демонстрация проката
+
+Откройте [Swagger UI](http://127.0.0.1:8081/docs) или [схему OpenAPI](http://127.0.0.1:8081/openapi.json). В API доступны справочники клиентов, станций и типов транспорта, выдача, возврат с оплатой, открытие и закрытие ремонта и три отчёта. Параметры фильтрации, сортировки и страниц описаны в OpenAPI. API использует роль `app_user` и вызывает бизнес-функции в PostgreSQL.
+
+Полную проверку проката можно запустить на временной базе командой `./scripts/test-rental.ps1` из PowerShell 7 при работающем PostgreSQL. Скрипт проверяет миграцию, SQL, HTTP и конфликт двух подключений, затем удаляет тестовую базу. [Порядок демонстрации](docs/DEFENSE.md)
+
+Чтобы вернуть учебный прокат к исходным демоданным, выполните в PowerShell 7 при работающем PostgreSQL.
+
+```powershell
+./scripts/reset-synthetic.ps1
+```
+
+После подтверждения скрипт удаляет данные проката вместе с историей и заново загружает демоданные в одной транзакции. Схема, права API, `staging`, ClickHouse, MinIO и Airflow сохраняются. Параметр `-WhatIf` показывает действие без обращения к базе.
 
 **Образы.** Apache Airflow `3.4.1`, PostgreSQL `16.14-bookworm`, ClickHouse `26.3.78.119`. Для MinIO используется [сборка CoolLabs](https://github.com/coollabsio/minio/pkgs/container/minio/557103840) с фиксированным тегом `RELEASE.2025-10-15T17-29-55Z` и SHA-256 образа. [Последний релиз MinIO Community](https://github.com/minio/minio/releases/tag/RELEASE.2025-10-15T17-29-55Z) опубликован в исходниках. Для локального стенда Airflow использует SimpleAuthManager. Не публикуйте этот стенд в интернете.
 

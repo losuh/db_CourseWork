@@ -123,16 +123,34 @@ services:
       - ./docker/postgres/staging.sql:/staging.sql:ro
       - ./docker/postgres/synthetic.sql:/synthetic.sql:ro
       - ./docker/postgres/synthetic_seed.sql:/synthetic_seed.sql:ro
+      - ./docker/postgres/migrations:/migrations:ro
     command:
       - sh
       - -ec
       - |
         psql -X -v ON_ERROR_STOP=1 -1 -f /loader.sql
-        psql -X -v ON_ERROR_STOP=1 -1 -f /staging.sql -f /synthetic.sql -f /synthetic_seed.sql
+        psql -X -v ON_ERROR_STOP=1 -1 -f /staging.sql -f /synthetic.sql -f /migrations/001_user_display_name.sql -f /synthetic_seed.sql
         PGPASSWORD="$$LOADER_PASSWORD" psql -U "$$LOADER_USER" -c 'SELECT batch_id FROM staging.batches LIMIT 0'
         if [ -n "$$RENTAL_APP_PASSWORD" ]; then
           PGPASSWORD="$$RENTAL_APP_PASSWORD" psql -U app_user -c 'SELECT count(*) FROM synthetic.trips'
         fi
+
+  rental-api:
+    build: ./app
+    restart: unless-stopped
+    depends_on:
+      postgres-init:
+        condition: service_completed_successfully
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${SOURCE_DB}
+      PGUSER: app_user
+      PGPASSWORD: ${RENTAL_APP_PASSWORD:?set RENTAL_APP_PASSWORD}
+    ports:
+      - "127.0.0.1:${RENTAL_API_PORT:-8081}:8080"
+    healthcheck:
+      <<: *check
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5).close()"]
 
   clickhouse-init:
     image: clickhouse/clickhouse-server:26.3.78.119
