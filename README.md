@@ -26,7 +26,7 @@ docker compose up -d --wait --wait-timeout 240
 docker compose ps -a
 ```
 
-При первом запуске Docker скачает образы. PostgreSQL создаст две базы с отдельными владельцами. `postgres-init` создаёт учебный прокат и журнал загрузок, `clickhouse-init` создаёт аналитическую схему, `minio-init` создаёт бакет и ключ, а `airflow-init` подготавливает метаданные Airflow. Ожидается **семь контейнеров healthy** и **четыре init-контейнера Exited (0)**. При повторном запуске данные сохраняются.
+При первом запуске Docker скачает образы. PostgreSQL создаст две базы с отдельными владельцами. В базе `citibike` сервис `postgres-init` создаёт схемы `staging` для реальных источников и `synthetic` для учебного проката. `clickhouse-init` создаёт таблицы и представления базы `analytics`, `minio-init` создаёт бакет и ключ, а `airflow-init` подготавливает метаданные Airflow. Ожидается **семь контейнеров healthy** и **четыре init-контейнера Exited (0)**. При повторном запуске данные сохраняются.
 
 ## Адреса и доступ
 
@@ -48,9 +48,9 @@ docker compose ps -a
 
 - [compose.yaml](compose.yaml) задаёт образы, сеть, тома, зависимости, подключения и healthcheck.
 - [docker/postgres/01-databases.sql](docker/postgres/01-databases.sql) создаёт базы и владельцев при первом запуске PostgreSQL с пустым томом.
-- [docker/postgres/loader.sql](docker/postgres/loader.sql) создаёт роли загрузчика и приложения. `LOADER_USER` работает с журналом `analytics.ingest_files`.
-- [dags/](dags/) подключается в Airflow только для чтения. Содержит два DAG для RAW. Встроенные примеры отключены.
-- [RENTAL.md](RENTAL.md) описывает учебный прокат в PostgreSQL, операции и проверку требований по БД.
+- [docker/postgres/loader.sql](docker/postgres/loader.sql) создаёт роли загрузчика и приложения. Права загрузчика на исходные партии выдаёт [staging.sql](docker/postgres/staging.sql).
+- [dags/](dags/) подключается в Airflow только для чтения. Встроенные примеры отключены.
+- [SYNTHETIC.md](SYNTHETIC.md) описывает учебный прокат в PostgreSQL, операции и проверку требований по БД.
 - [ANALYTICS.md](ANALYTICS.md) описывает таблицы и отчёты ClickHouse, правила очистки и загрузку за выбранный месяц.
 - [SUMMARY.md](SUMMARY.md) описывает план курсового проекта.
 
@@ -62,7 +62,7 @@ Airflow использует LocalExecutor. Задачи выполняет ло
 
 | Connection ID | Провайдер | Назначение |
 |---|---|---|
-| `source_postgres` | PostgresHook | База `citibike`, временные таблицы передачи в ClickHouse и журнал загрузок. Учётные данные `LOADER_USER` и `LOADER_PASSWORD` |
+| `source_postgres` | PostgresHook | База `citibike`, чтение и запись партий схемы `staging`. Учётные данные `LOADER_USER` и `LOADER_PASSWORD` |
 | `minio` | S3Hook | S3 по адресу `http://minio:9000`, регион `us-east-1`, path-style |
 | `clickhouse` | HTTP-клиент загрузчика | POST на `http://clickhouse:8123/` с Basic Auth и параметром `database` |
 
@@ -86,11 +86,31 @@ docker compose exec airflow-scheduler airflow dags unpause citibike_gbfs_raw
 
 **Архивы.** Каждый запуск ищет в [публичном S3](https://s3.amazonaws.com/tripdata/index.html) ровно один ZIP Нью-Йорка. Месяц определяется по началу интервала Airflow. Например, интервал с 1 ноября до 1 декабря соответствует `202611-citibike-tripdata.zip`. При ответе `404` за последний завершившийся месяц UTC сенсор проверяет архив каждые 6 часов до 21 дня и освобождает слот между проверками. Для более раннего месяца `404` сразу завершает задачу ошибкой без повторных попыток. Для запуска без интервала Airflow выводит сообщение с рекомендацией использовать Backfill. Проверяем размер, ETag источника, наличие CSV и CRC записей ZIP. ZIP сохраняется в исходном виде. Для каждого одновременного скачивания требуется временное место под один архив сверх объёма бакета.
 
-Для штатного Backfill откройте DAG `citibike_trips_raw`, выберите **Backfill** и задайте логические даты первого и последнего месяцев, например **2026-09-01 00:00 UTC** и **2026-11-01 00:00 UTC**. Сначала проверьте список интервалов через **Dry Run**, затем запускайте с **Max active runs = 1**. Airflow создаст отдельный запуск на каждый месяц, который подпадает под выбранный режим повторной обработки. При повторном запуске месяца ZIP с теми же ETag и размером не скачивается. Исправленная версия архива записывается в `revision=<etag>/`. Автоматический catchup отключён.
+После сохранения ZIP задача `load_postgres` фиксирует исходные CSV-строки в `staging`. Задача `publish_month` получает ID партии, читает её из PostgreSQL и публикует очищенные строки в ClickHouse. Для исторических месяцев откройте в [Airflow](http://127.0.0.1:8080) DAG `citibike_trips_raw`, выберите **Backfill** и задайте логические даты первого и последнего месяцев. Для одного месяца используйте одну дату в обоих полях. Сначала проверьте список дат через **Dry Run**, затем запускайте с **Max active runs = 1**. Для повтора успешно завершённого месяца выберите **All Runs**. При совпадении ETag и размера используется копия ZIP в MinIO. Исправленная версия архива записывается в `revision=<etag>/`. Автоматический catchup отключён.
 
-**Станции, регионы и типы велосипедов.** Адреса берутся из [каталога GBFS](https://gbfs.citibikenyc.com/gbfs/2.3/gbfs.json). Сохраняем исходные JSON без преобразования. Для `station_status` имя файла обозначает начало фактической четверти часа, для `station_information`, `system_regions` и `vehicle_types` — начало суток UTC. Точный момент получения хранится в метаданных `ingested_at`, время источника — в `source_last_updated`. Повторный запуск в том же интервале использует существующий снимок. После сбора `publish_snapshots` публикует сохранённые снимки и справочники в ClickHouse. Для регулярного сбора Docker и Airflow должны работать.
+Пример Backfill за январь 2026 года, включая повтор уже завершённого месяца.
+
+```powershell
+docker compose exec -T airflow-scheduler airflow backfill create --dag-id citibike_trips_raw --from-date 2026-01-01T00:00:00Z --to-date 2026-01-01T00:00:00Z --max-active-runs 1 --reprocess-behavior completed
+```
+
+**Станции, регионы и типы велосипедов.** Адреса берутся из [каталога GBFS](https://gbfs.citibikenyc.com/gbfs/2.3/gbfs.json). Сохраняем исходные JSON без преобразования. Для `station_status` имя файла обозначает начало фактической четверти часа, для `station_information`, `system_regions` и `vehicle_types` — начало суток UTC. Точный момент получения хранится в метаданных `ingested_at`, время источника — в `source_last_updated`. Повторный запуск в том же интервале использует существующий снимок. После сбора `load_postgres` сохраняет записи из JSON в таблицах `staging.gbfs_*`. Затем `publish_snapshots` читает эти партии из PostgreSQL и публикует их в ClickHouse. Для регулярного сбора Docker и Airflow должны работать.
 
 Результаты видны в [MinIO](http://127.0.0.1:9001) в бакете `citibike`, префикс `raw/`. Автоматического удаления RAW нет.
+
+## Схемы проекта
+
+При чистой инициализации `staging` и ClickHouse `analytics` создаются пустыми, а `synthetic` получает демонстрационные данные из [synthetic_seed.sql](docker/postgres/synthetic_seed.sql).
+
+Для заполнения `staging` из сохранённых ZIP запускайте DAG `citibike_analytics` с параметром `month` для каждого нужного месяца. Параметры `gbfs_date_from` и `gbfs_date_to` выбирают диапазон снимков GBFS по датам UTC включительно. При пустых границах обрабатываются все сохранённые снимки. Партии с уже обработанным ETag переиспользуются. Формат партий и порядок публикации описаны в [ANALYTICS.md](ANALYTICS.md).
+
+Для явного сброса аналитических данных дождитесь завершения активных запусков Citi Bike и выполните из корня проекта в PowerShell 7.
+
+```powershell
+./scripts/reset-analytics.ps1
+```
+
+Скрипт на время останавливает планировщик, удаляет и заново создаёт PostgreSQL `staging` и базу ClickHouse `analytics`. MinIO, `synthetic` и историю Airflow сброс сохраняет. Чтобы повторно загрузить данные после сброса, запустите DAG заново с этапа загрузки в PostgreSQL. ID партий из прежних запусков относятся к удалённой схеме.
 
 ## Проверка и управление
 
@@ -113,7 +133,5 @@ docker compose up -d --wait --wait-timeout 240
 ```
 
 Команда `down` останавливает проект и удаляет контейнеры, сохраняя именованные тома `postgres_data`, `clickhouse_data`, `minio_data` и `airflow_logs`. Флаг `-v` удалит и данные. Изменение логинов, паролей или имён баз PostgreSQL в `.env` не меняет уже созданные роли и базы. Для существующего тома обновляйте их в PostgreSQL и конфигурации согласованно.
-
-При обновлении старого стенда добавьте в `.env` четыре параметра из шаблона — `LOADER_USER`, `LOADER_PASSWORD`, `MINIO_ACCESS_KEY` и `MINIO_SECRET_KEY`. Задайте новые независимые учётные данные. Для существующей роли PostgreSQL пароль автоматически не меняется.
 
 На заполненном томе ClickHouse изменение `CLICKHOUSE_DB` само по себе не создаёт новую базу. Сначала создайте её с нужными правами и только затем меняйте подключение, иначе healthcheck может не пройти.

@@ -3,18 +3,15 @@
 import json
 import logging
 import os
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from airflow.sdk import dag, get_current_context, task
 
+from citibike_staging import GBFS_COLLECTIONS
+
 CATALOG = "https://gbfs.citibikenyc.com/gbfs/2.3/gbfs.json"
-FEED_COLLECTIONS = {
-    "station_information": "stations",
-    "station_status": "stations",
-    "system_regions": "regions",
-    "vehicle_types": "vehicle_types",
-}
 
 
 def object_key(feed, observed):
@@ -23,7 +20,7 @@ def object_key(feed, observed):
     if feed != "station_status":
         slot = slot.replace(hour=0, minute=0)
     else:
-        # A legacy snapshot in the same slot has no per-type availability.
+        # Keep the existing key layout for GBFS 2.3 status snapshots.
         prefix += "/version=2.3"
     return f"{prefix}/date={slot:%Y-%m-%d}/{slot:%H-%M}-00.json"
 
@@ -45,7 +42,7 @@ def citibike_gbfs_raw():
         response = requests.get(CATALOG, timeout=(10, 30))
         response.raise_for_status()
         feeds = response.json()["data"]["en"]["feeds"]
-        return {f["name"]: f["url"] for f in feeds if f["name"] in FEED_COLLECTIONS}
+        return {f["name"]: f["url"] for f in feeds if f["name"] in GBFS_COLLECTIONS}
 
     @task
     def collect(feed, urls):
@@ -74,7 +71,7 @@ def citibike_gbfs_raw():
         raw = response.content
         observed = datetime.now(timezone.utc)
         payload = json.loads(raw)
-        entries = payload["data"][FEED_COLLECTIONS[feed]]
+        entries = payload["data"][GBFS_COLLECTIONS[feed]]
         if not isinstance(entries, list) or not entries or not payload.get("last_updated"):
             raise ValueError(f"Incomplete {feed} response")
 
@@ -93,14 +90,23 @@ def citibike_gbfs_raw():
         return key
 
     @task
-    def publish_snapshots(collected):
-        from citibike_analytics import publish_gbfs_keys
+    def load_postgres(collected):
+        from citibike_analytics import minio_client, postgres_connection
+        from citibike_staging import stage_gbfs
 
-        publish_gbfs_keys(list(collected.items()))
+        bucket = os.environ["MINIO_BUCKET"]
+        with closing(minio_client()) as client, closing(postgres_connection()) as connection:
+            return [stage_gbfs(connection, client, bucket, feed, key) for feed, key in collected.items()]
+
+    @task
+    def publish_snapshots(batch_ids):
+        from citibike_analytics import publish_staged_batches
+
+        publish_staged_batches(batch_ids)
 
     urls = discover_feeds()
-    collected = {feed: collect.override(task_id=feed)(feed, urls) for feed in FEED_COLLECTIONS}
-    publish_snapshots(collected)
+    collected = {feed: collect.override(task_id=feed)(feed, urls) for feed in GBFS_COLLECTIONS}
+    publish_snapshots(load_postgres(collected))
 
 
 citibike_gbfs_raw()

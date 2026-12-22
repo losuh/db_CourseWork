@@ -1,5 +1,5 @@
 -- Build a standalone performance sample in this session. The operational
--- rental tables stay at the demo size.
+-- synthetic tables stay at the demo size.
 CREATE TEMP TABLE benchmark_trips AS
 WITH history AS (
     SELECT i, timestamptz '2012-01-01 07:00 UTC' + (i - 1) * interval '22 minutes' AS started_at
@@ -12,21 +12,26 @@ SELECT i::bigint AS trip_id, (1 + (i - 1) % 995)::bigint AS user_id,
 FROM history;
 ANALYZE benchmark_trips;
 
-EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM benchmark_trips
+PREPARE benchmark_departures AS SELECT * FROM benchmark_trips
 WHERE start_station_id = 7 AND started_at BETWEEN '2013-01-01 UTC' AND '2013-02-01 UTC';
-EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM benchmark_trips
+PREPARE benchmark_arrivals AS SELECT * FROM benchmark_trips
 WHERE end_station_id = 7 AND ended_at BETWEEN '2013-01-01 UTC' AND '2013-02-01 UTC';
-EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM benchmark_trips WHERE user_id = 7
+PREPARE benchmark_user_trips AS SELECT * FROM benchmark_trips WHERE user_id = 7
 ORDER BY started_at DESC LIMIT 10;
+
+EXPLAIN (ANALYZE, BUFFERS) EXECUTE benchmark_departures;
+EXPLAIN (ANALYZE, BUFFERS) EXECUTE benchmark_arrivals;
+EXPLAIN (ANALYZE, BUFFERS) EXECUTE benchmark_user_trips;
 
 CREATE INDEX ON benchmark_trips (start_station_id, started_at);
 CREATE INDEX ON benchmark_trips (end_station_id, ended_at);
 CREATE INDEX ON benchmark_trips (user_id, started_at DESC);
 ANALYZE benchmark_trips;
 
-EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM benchmark_trips
-WHERE start_station_id = 7 AND started_at BETWEEN '2013-01-01 UTC' AND '2013-02-01 UTC';
-EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM benchmark_trips
-WHERE end_station_id = 7 AND ended_at BETWEEN '2013-01-01 UTC' AND '2013-02-01 UTC';
-EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM benchmark_trips WHERE user_id = 7
-ORDER BY started_at DESC LIMIT 10;
+EXPLAIN (ANALYZE, BUFFERS) EXECUTE benchmark_departures;
+EXPLAIN (ANALYZE, BUFFERS) EXECUTE benchmark_arrivals;
+EXPLAIN (ANALYZE, BUFFERS) EXECUTE benchmark_user_trips;
+
+DEALLOCATE benchmark_departures;
+DEALLOCATE benchmark_arrivals;
+DEALLOCATE benchmark_user_trips;

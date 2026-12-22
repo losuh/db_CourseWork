@@ -7,6 +7,7 @@ x-check: &check
   start_period: 30s
 
 x-airflow-env: &airflow-env
+  PYTHONPATH: /opt/airflow/dags
   AIRFLOW__CORE__EXECUTOR: LocalExecutor
   AIRFLOW__CORE__PARALLELISM: "4"
   AIRFLOW__CORE__LOAD_EXAMPLES: "false"
@@ -119,19 +120,18 @@ services:
       RENTAL_HISTORY_ROWS: ${RENTAL_HISTORY_ROWS:-999}
     volumes:
       - ./docker/postgres/loader.sql:/loader.sql:ro
-      - ./docker/postgres/analytics.sql:/analytics.sql:ro
-      - ./docker/postgres/rental.sql:/rental.sql:ro
-      - ./docker/postgres/rental_seed.sql:/rental_seed.sql:ro
+      - ./docker/postgres/staging.sql:/staging.sql:ro
+      - ./docker/postgres/synthetic.sql:/synthetic.sql:ro
+      - ./docker/postgres/synthetic_seed.sql:/synthetic_seed.sql:ro
     command:
       - sh
       - -ec
       - |
         psql -X -v ON_ERROR_STOP=1 -1 -f /loader.sql
-        psql -X -v ON_ERROR_STOP=1 -1 -f /analytics.sql
-        psql -X -v ON_ERROR_STOP=1 -1 -f /rental.sql -f /rental_seed.sql
-        PGPASSWORD="$$LOADER_PASSWORD" psql -U "$$LOADER_USER" -c 'SELECT 1'
+        psql -X -v ON_ERROR_STOP=1 -1 -f /staging.sql -f /synthetic.sql -f /synthetic_seed.sql
+        PGPASSWORD="$$LOADER_PASSWORD" psql -U "$$LOADER_USER" -c 'SELECT batch_id FROM staging.batches LIMIT 0'
         if [ -n "$$RENTAL_APP_PASSWORD" ]; then
-          PGPASSWORD="$$RENTAL_APP_PASSWORD" psql -U app_user -c 'SELECT count(*) FROM rental.trips'
+          PGPASSWORD="$$RENTAL_APP_PASSWORD" psql -U app_user -c 'SELECT count(*) FROM synthetic.trips'
         fi
 
   clickhouse-init:

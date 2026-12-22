@@ -3,8 +3,8 @@ CREATE TABLE IF NOT EXISTS publications (
     publication_key String,
     batch_id UUID,
     object_key String,
-    etag String,
     row_count UInt64,
+    staging_batch_id UInt64,
     published_at DateTime64(6, 'UTC') DEFAULT now64(6)
 ) ENGINE = ReplacingMergeTree(published_at)
 ORDER BY (feed, publication_key);
@@ -31,6 +31,17 @@ CREATE TABLE IF NOT EXISTS trips_data (
 ) ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(source_month)
 ORDER BY (source_month, batch_id, ride_id, row_digest);
+
+CREATE TABLE IF NOT EXISTS station_flow_15m (
+    source_month Date,
+    batch_id UUID,
+    station_code String,
+    slot DateTime('UTC'),
+    departures UInt64,
+    arrivals UInt64
+) ENGINE = MergeTree
+PARTITION BY toYYYYMM(source_month)
+ORDER BY (station_code, slot, batch_id);
 
 CREATE TABLE IF NOT EXISTS station_profiles_data (
     batch_id UUID,
@@ -62,16 +73,6 @@ CREATE TABLE IF NOT EXISTS station_status_data (
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(observed_at)
 ORDER BY (observed_at, gbfs_id, batch_id);
-
-CREATE TABLE IF NOT EXISTS station_vehicle_availability_data (
-    batch_id UUID,
-    gbfs_id String,
-    observed_at DateTime64(3, 'UTC'),
-    vehicle_type_id String,
-    available_count UInt32
-) ENGINE = MergeTree
-PARTITION BY toYYYYMM(observed_at)
-ORDER BY (observed_at, gbfs_id, vehicle_type_id, batch_id);
 
 CREATE TABLE IF NOT EXISTS regions_data (
     batch_id UUID,
@@ -119,10 +120,6 @@ CREATE VIEW IF NOT EXISTS station_status AS
 SELECT * EXCEPT batch_id FROM station_status_data
 WHERE batch_id IN (SELECT batch_id FROM publications FINAL WHERE feed = 'station_status');
 
-CREATE VIEW IF NOT EXISTS station_vehicle_availability AS
-SELECT * EXCEPT batch_id FROM station_vehicle_availability_data
-WHERE batch_id IN (SELECT batch_id FROM publications FINAL WHERE feed = 'station_status');
-
 CREATE VIEW IF NOT EXISTS regions AS
 SELECT * EXCEPT batch_id FROM regions_data
 WHERE batch_id IN (SELECT batch_id FROM publications FINAL WHERE feed = 'system_regions')
@@ -133,14 +130,12 @@ SELECT * EXCEPT batch_id FROM gbfs_vehicle_types_data
 WHERE batch_id IN (SELECT batch_id FROM publications FINAL WHERE feed = 'vehicle_types')
 ORDER BY observed_at DESC LIMIT 1 BY vehicle_type_id;
 
-CREATE VIEW IF NOT EXISTS station_flow_15m AS
-SELECT station_code, slot, countIf(is_start) AS departures, countIf(NOT is_start) AS arrivals
-FROM (
-    SELECT start_station_code AS station_code, toStartOfFifteenMinutes(started_at) AS slot, true AS is_start FROM trips
-    UNION ALL
-    SELECT end_station_code, toStartOfFifteenMinutes(ended_at), false FROM trips
-)
-WHERE station_code IS NOT NULL GROUP BY station_code, slot;
+-- Forecast sums contributions from all selected batches, including overlapping slots.
+CREATE VIEW IF NOT EXISTS station_flow_15m_published AS
+SELECT station_code, slot, departures, arrivals FROM station_flow_15m
+WHERE (source_month, batch_id) IN (
+    SELECT toDate(publication_key), batch_id FROM publications FINAL WHERE feed = 'trips'
+);
 
 CREATE VIEW IF NOT EXISTS station_code_coverage AS
 WITH station_codes AS (
@@ -171,15 +166,12 @@ WITH
                any(latitude) AS latitude, any(longitude) AS longitude
         FROM gbfs_stations WHERE station_code IS NOT NULL GROUP BY station_code HAVING count() = 1
     ),
-    historical_days AS (
-        SELECT station_code, toDayOfWeek(slot) AS weekday, uniqExact(toDate(slot)) AS sample_days
-        FROM station_flow_15m WHERE slot < toStartOfDay(local_slot) GROUP BY station_code, weekday
-    ),
-    historical_slots AS (
-        SELECT station_code, toDayOfWeek(slot) AS weekday, toHour(slot) AS hour,
-               toMinute(slot) AS minute, sum(departures) AS departures, sum(arrivals) AS arrivals
-        FROM station_flow_15m WHERE slot < toStartOfDay(local_slot)
-        GROUP BY station_code, weekday, hour, minute
+    historical_flow AS (
+        SELECT station_code, toDayOfWeek(slot) AS weekday, uniqExact(toDate(slot)) AS sample_days,
+               sumMap(map(toHour(slot) * 4 + intDiv(toMinute(slot), 15),
+                          toInt64(arrivals) - toInt64(departures))) AS net_by_quarter
+        FROM station_flow_15m_published WHERE slot < toStartOfDay(local_slot)
+        GROUP BY station_code, weekday
     ),
     inputs AS (
         SELECT p.gbfs_id AS gbfs_id, p.station_code AS station_code, p.name AS name,
@@ -192,12 +184,10 @@ WITH
             AND s.last_reported >= now() - INTERVAL 30 MINUTE
     ),
     predictions AS (
-        SELECT i.*, d.sample_days AS sample_days,
-               (toFloat64(h.arrivals) - toFloat64(h.departures)) / d.sample_days AS net
-        FROM inputs AS i INNER JOIN historical_days AS d
-           ON i.station_code = d.station_code AND toDayOfWeek(i.slot) = d.weekday
-        LEFT JOIN historical_slots AS h ON i.station_code = h.station_code AND toDayOfWeek(i.slot) = h.weekday
-           AND toHour(i.slot) = h.hour AND toMinute(i.slot) = h.minute
+        SELECT i.*, h.sample_days AS sample_days,
+               h.net_by_quarter[toHour(i.slot) * 4 + intDiv(toMinute(i.slot), 15)] / h.sample_days AS net
+        FROM inputs AS i INNER JOIN historical_flow AS h
+           ON i.station_code = h.station_code AND toDayOfWeek(i.slot) = h.weekday
     )
 SELECT *, bikes_available + sum(net) OVER (PARTITION BY gbfs_id ORDER BY step) AS predicted_bikes,
           docks_available - sum(net) OVER (PARTITION BY gbfs_id ORDER BY step) AS predicted_docks

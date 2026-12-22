@@ -1,7 +1,7 @@
 \getenv owner SOURCE_USER
 \getenv history_rows RENTAL_HISTORY_ROWS
 SET ROLE :"owner";
-SET search_path = rental, pg_catalog;
+SET search_path = synthetic, pg_catalog;
 
 SELECT NOT EXISTS (SELECT 1 FROM users) AS seed_needed \gset
 \if :seed_needed
