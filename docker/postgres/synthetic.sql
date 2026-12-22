@@ -253,17 +253,22 @@ $$;
 
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA synthetic FROM PUBLIC;
 GRANT USAGE ON SCHEMA synthetic TO rental_app;
-GRANT SELECT ON ALL TABLES IN SCHEMA synthetic TO rental_app;
-REVOKE SELECT ON audit_log FROM rental_app;
+-- Reconcile grants left by earlier deployments before granting API access.
+REVOKE SELECT ON ALL TABLES IN SCHEMA synthetic FROM rental_app;
+REVOKE DELETE ON tariffs FROM rental_app;
+REVOKE USAGE ON ALL SEQUENCES IN SCHEMA synthetic FROM rental_app;
+REVOKE EXECUTE ON FUNCTION trip_price(numeric,numeric,interval) FROM rental_app;
+
+GRANT SELECT ON users, stations, bicycle_types, bicycles, tariffs, trips, payments, maintenance,
+    station_inventory, open_trip_details, station_daily_revenue TO rental_app;
 GRANT INSERT (email, is_active), UPDATE (email, is_active) ON users TO rental_app;
 GRANT INSERT (name, latitude, longitude, capacity, is_active),
     UPDATE (name, latitude, longitude, capacity, is_active) ON stations TO rental_app;
 GRANT INSERT (name), UPDATE (name) ON bicycle_types TO rental_app;
 GRANT INSERT (type_id, valid_from, unlock_fee, price_per_minute) ON tariffs TO rental_app;
-GRANT DELETE ON users, stations, bicycle_types, tariffs TO rental_app;
-GRANT USAGE ON ALL SEQUENCES IN SCHEMA synthetic TO rental_app;
+GRANT DELETE ON users, stations, bicycle_types TO rental_app;
 GRANT EXECUTE ON FUNCTION start_trip(bigint,bigint), finish_trip(bigint,bigint),
     send_to_maintenance(bigint,text), finish_maintenance(bigint,bigint), register_bicycle(bigint,bigint),
-    trip_price(numeric,numeric,interval), refresh_revenue() TO rental_app;
+    refresh_revenue() TO rental_app;
 RESET ROLE;
 RESET search_path;

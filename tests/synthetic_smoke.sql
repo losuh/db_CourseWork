@@ -1,5 +1,25 @@
 -- Run against the reproducibly seeded synthetic schema as a PostgreSQL administrator.
 BEGIN;
+
+DO $$
+BEGIN
+    IF synthetic.trip_price(2, 0.50, interval '12 minutes 10 seconds') <> 8.50 THEN
+        RAISE EXCEPTION 'Unexpected price';
+    END IF;
+    IF has_table_privilege('app_user', 'synthetic.tariffs', 'DELETE') OR
+       has_table_privilege('app_user', 'synthetic.audit_log', 'SELECT') OR
+       has_function_privilege('app_user', 'synthetic.trip_price(numeric,numeric,interval)', 'EXECUTE') OR
+       EXISTS (
+           SELECT FROM pg_class
+           WHERE CASE WHEN relnamespace = 'synthetic'::regnamespace AND relkind = 'S'
+                      THEN has_sequence_privilege('app_user', oid, 'USAGE, SELECT, UPDATE')
+                      ELSE false END
+       ) THEN
+        RAISE EXCEPTION 'Application has unnecessary privileges';
+    END IF;
+END
+$$;
+
 SET LOCAL ROLE rental_app;
 
 DO $$
@@ -10,9 +30,6 @@ BEGIN
        (SELECT sum(paid_trips) FROM synthetic.station_daily_revenue) <>
            (SELECT count(*) FROM synthetic.payments) THEN
         RAISE EXCEPTION 'Unexpected seed reports';
-    END IF;
-    IF synthetic.trip_price(2, 0.50, interval '12 minutes 10 seconds') <> 8.50 THEN
-        RAISE EXCEPTION 'Unexpected price';
     END IF;
     BEGIN
         UPDATE synthetic.bicycles SET station_id = NULL WHERE bicycle_id = 3;

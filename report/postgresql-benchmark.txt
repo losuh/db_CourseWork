@@ -1,0 +1,112 @@
+version
+PostgreSQL 16.14 (Debian 16.14-1.pgdg12+1) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+(1 row)
+temp_buffers
+8MB
+(1 row)
+SELECT 100000
+ANALYZE
+SELECT 10000
+PREPARE
+PREPARE
+PREPARE
+PREPARE
+Without secondary indexes
+QUERY PLAN
+Seq Scan on benchmark_trips  (cost=0.00..2902.00 rows=44 width=64) (actual time=0.915..3.798 rows=41 loops=1)
+  Filter: ((started_at >= '2013-01-01 00:00:00+00'::timestamp with time zone) AND (started_at <= '2013-02-01 00:00:00+00'::timestamp with time zone) AND (start_station_id = 7))
+  Rows Removed by Filter: 99959
+  Buffers: local read=1152 written=8
+Planning:
+  Buffers: shared hit=11
+Planning Time: 0.041 ms
+Execution Time: 3.803 ms
+(8 rows)
+QUERY PLAN
+Seq Scan on benchmark_trips  (cost=0.00..2902.00 rows=40 width=64) (actual time=0.909..3.907 rows=41 loops=1)
+  Filter: ((ended_at >= '2013-01-01 00:00:00+00'::timestamp with time zone) AND (ended_at <= '2013-02-01 00:00:00+00'::timestamp with time zone) AND (end_station_id = 7))
+  Rows Removed by Filter: 99959
+  Buffers: local read=1152 written=106
+Planning Time: 0.018 ms
+Execution Time: 3.911 ms
+(6 rows)
+QUERY PLAN
+Limit  (cost=2404.16..2404.19 rows=10 width=64) (actual time=2.899..2.900 rows=10 loops=1)
+  Buffers: local read=1152
+  ->  Sort  (cost=2404.16..2404.41 rows=100 width=64) (actual time=2.898..2.899 rows=10 loops=1)
+        Sort Key: started_at DESC
+        Sort Method: top-N heapsort  Memory: 27kB
+        Buffers: local read=1152
+        ->  Seq Scan on benchmark_trips  (cost=0.00..2402.00 rows=100 width=64) (actual time=0.003..2.889 rows=101 loops=1)
+              Filter: (user_id = 7)
+              Rows Removed by Filter: 99899
+              Buffers: local read=1152
+Planning:
+  Buffers: shared hit=11
+Planning Time: 0.030 ms
+Execution Time: 2.904 ms
+(14 rows)
+BEGIN
+QUERY PLAN
+Insert on benchmark_trips  (cost=0.00..240.64 rows=0 width=0) (actual time=1.646..1.646 rows=0 loops=1)
+  Buffers: local hit=10225 read=128 dirtied=229 written=116
+  ->  Seq Scan on benchmark_insert_rows  (cost=0.00..240.64 rows=11264 width=64) (actual time=0.006..0.524 rows=10000 loops=1)
+        Buffers: local read=128 dirtied=114
+Planning:
+  Buffers: shared hit=18
+Planning Time: 0.037 ms
+Execution Time: 1.651 ms
+(8 rows)
+ROLLBACK
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+ANALYZE
+With three secondary indexes
+QUERY PLAN
+Bitmap Heap Scan on benchmark_trips  (cost=4.91..141.05 rows=39 width=64) (actual time=0.019..0.029 rows=41 loops=1)
+  Recheck Cond: ((start_station_id = 7) AND (started_at >= '2013-01-01 00:00:00+00'::timestamp with time zone) AND (started_at <= '2013-02-01 00:00:00+00'::timestamp with time zone))
+  Heap Blocks: exact=23
+  Buffers: shared hit=3, local hit=23 read=3
+  ->  Bitmap Index Scan on benchmark_trips_start_station_id_started_at_idx  (cost=0.00..4.91 rows=39 width=0) (actual time=0.016..0.016 rows=41 loops=1)
+        Index Cond: ((start_station_id = 7) AND (started_at >= '2013-01-01 00:00:00+00'::timestamp with time zone) AND (started_at <= '2013-02-01 00:00:00+00'::timestamp with time zone))
+        Buffers: shared hit=3, local read=3
+Planning:
+  Buffers: shared hit=38, local read=3
+Planning Time: 0.079 ms
+Execution Time: 0.035 ms
+(11 rows)
+QUERY PLAN
+Bitmap Heap Scan on benchmark_trips  (cost=4.90..137.81 rows=38 width=64) (actual time=0.008..0.014 rows=41 loops=1)
+  Recheck Cond: ((end_station_id = 7) AND (ended_at >= '2013-01-01 00:00:00+00'::timestamp with time zone) AND (ended_at <= '2013-02-01 00:00:00+00'::timestamp with time zone))
+  Heap Blocks: exact=23
+  Buffers: local hit=23 read=3
+  ->  Bitmap Index Scan on benchmark_trips_end_station_id_ended_at_idx  (cost=0.00..4.89 rows=38 width=0) (actual time=0.007..0.007 rows=41 loops=1)
+        Index Cond: ((end_station_id = 7) AND (ended_at >= '2013-01-01 00:00:00+00'::timestamp with time zone) AND (ended_at <= '2013-02-01 00:00:00+00'::timestamp with time zone))
+        Buffers: local read=3
+Planning Time: 0.019 ms
+Execution Time: 0.017 ms
+(9 rows)
+QUERY PLAN
+Limit  (cost=0.42..39.79 rows=10 width=64) (actual time=0.010..0.014 rows=10 loops=1)
+  Buffers: local hit=10 read=3
+  ->  Index Scan using benchmark_trips_user_id_started_at_idx on benchmark_trips  (cost=0.42..394.15 rows=100 width=64) (actual time=0.009..0.013 rows=10 loops=1)
+        Index Cond: (user_id = 7)
+        Buffers: local hit=10 read=3
+Planning Time: 0.030 ms
+Execution Time: 0.017 ms
+(7 rows)
+BEGIN
+QUERY PLAN
+Insert on benchmark_trips  (cost=0.00..240.64 rows=0 width=0) (actual time=17.668..17.668 rows=0 loops=1)
+  Buffers: local hit=99855 read=780 dirtied=904 written=248
+  ->  Seq Scan on benchmark_insert_rows  (cost=0.00..240.64 rows=11264 width=64) (actual time=0.005..0.514 rows=10000 loops=1)
+        Buffers: local read=128
+Planning Time: 0.027 ms
+Execution Time: 17.673 ms
+(6 rows)
+ROLLBACK
+DEALLOCATE
+DEALLOCATE
+DEALLOCATE
+DEALLOCATE
