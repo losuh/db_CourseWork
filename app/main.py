@@ -1,3 +1,4 @@
+from decimal import Decimal
 from os import environ
 from typing import Annotated, Literal
 
@@ -6,7 +7,7 @@ from fastapi import FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 from psycopg import sql
 from psycopg.rows import dict_row
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 app = FastAPI(title="Citi Bike Training Rental", version="1.0")
 
@@ -17,6 +18,7 @@ Offset = Annotated[int, Query(ge=0, le=2**31 - 1)]
 Direction = Literal["asc", "desc"]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 BikeStatus = Literal["available", "rented", "maintenance"]
+Money = Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)]
 
 
 class Input(BaseModel):
@@ -48,6 +50,15 @@ class Station(Input):
 
 class BicycleType(Input):
     name: Name
+
+
+class Tariff(Input):
+    type_id: PositiveId
+    unlock_fee: Money
+    price_per_minute: Money
+    valid_from: AwareDatetime | None = Field(
+        default=None, description="Effective time with a UTC offset. Omit for immediate use.",
+    )
 
 
 class RegisterBicycle(Input):
@@ -235,6 +246,20 @@ def replace_bicycle_type(type_id: PathId, body: BicycleType):
 @app.delete("/bicycle-types/{type_id}", status_code=204, tags=["Fleet"])
 def delete_bicycle_type(type_id: PathId):
     return delete_record("bicycle_types", "type_id", type_id)
+
+
+@app.post("/tariffs", status_code=201, tags=["Fleet"],
+          responses={409: {"description": "Unknown bicycle type or duplicate effective time"}})
+def add_tariff(body: Tariff):
+    """Create a tariff version. Checkout uses the latest version effective at the start of the rental."""
+    return one(
+        """
+        INSERT INTO synthetic.tariffs (type_id, unlock_fee, price_per_minute, valid_from)
+        VALUES (%s, %s, %s, coalesce(%s::timestamptz, clock_timestamp()))
+        RETURNING *
+        """,
+        (body.type_id, body.unlock_fee, body.price_per_minute, body.valid_from),
+    )
 
 
 @app.get("/bicycles", tags=["Fleet"])

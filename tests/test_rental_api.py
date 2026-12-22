@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 import unittest
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -54,6 +54,8 @@ class RentalApiTest(unittest.TestCase):
     def test_control_reports_and_openapi(self):
         spec = self.call("GET", "/openapi.json", 200)
         self.assertIn("/rentals/{trip_id}/return", spec["paths"])
+        self.assertIn("201", spec["paths"]["/tariffs"]["post"]["responses"])
+        self.assertIn("Tariff", spec["components"]["schemas"])
         self.assertIn("Customer", spec["components"]["schemas"])
 
         station = self.call("GET", "/reports/inventory?limit=1", 200)[0]
@@ -81,6 +83,7 @@ class RentalApiTest(unittest.TestCase):
                 row = self.call("POST", path, 201, initial)
                 item_path = f"{path}/{row[key]}"
                 self.assertEqual(self.call("GET", item_path, 200), row)
+                self.assertEqual(self.call("GET", f"{path}?direction=desc&limit=1", 200), [row])
                 updated = self.call("PUT", item_path, 200, changed)
                 self.assertEqual(updated[key], row[key])
                 self.assertEqual({name: updated[name] for name in changed}, changed)
@@ -123,6 +126,42 @@ class RentalApiTest(unittest.TestCase):
         with self.assertRaises(psycopg.errors.InsufficientPrivilege):
             with psycopg.connect() as conn:
                 conn.execute("UPDATE synthetic.trips SET ended_at = now() WHERE false")
+
+    def test_tariff_and_rental_for_new_bicycle_type(self):
+        type_id = self.call("POST", "/bicycle-types", 201, {"name": "Cargo bicycle"})["type_id"]
+        station_id = self.call("POST", "/stations", 201, {"name": "Cargo station", "capacity": 2})["station_id"]
+        user_id = self.call("POST", "/customers", 201, {"email": "cargo-rider@example.test"})["user_id"]
+        bicycle_id = self.call("POST", "/bicycles", 201, {"type_id": type_id, "station_id": station_id})["bicycle_id"]
+        checkout = {"user_id": user_id, "bicycle_id": bicycle_id}
+        self.assertEqual(self.call("POST", "/rentals", 409, checkout)["code"], "P2005")
+
+        tariff = {"type_id": type_id, "unlock_fee": "2.50", "price_per_minute": "0.75"}
+        for invalid in (
+            {"type_id": 0}, {"unlock_fee": "-1"}, {"price_per_minute": "0.001"},
+            {"unlock_fee": "10000000000"}, {"valid_from": "2025-01-01T00:00:00"},
+        ):
+            with self.subTest(invalid=invalid):
+                self.call("POST", "/tariffs", 422, tariff | invalid)
+
+        missing_type = self.call("POST", "/tariffs", 409, tariff | {"type_id": 2**63 - 1})
+        self.assertEqual(missing_type["code"], "23503")
+        scheduled = tariff | {"valid_from": "2099-01-01T00:00:00Z", "unlock_fee": "20.00"}
+        self.call("POST", "/tariffs", 201, scheduled)
+        self.assertEqual(self.call("POST", "/tariffs", 409, scheduled)["code"], "23505")
+        self.assertEqual(self.call("POST", "/rentals", 409, checkout)["code"], "P2005")
+        parked = self.call("GET", f"/bicycles?type_id={type_id}&status=available", 200)
+        self.assertEqual([row["bicycle_id"] for row in parked], [bicycle_id])
+
+        active = self.call("POST", "/tariffs", 201, tariff)
+        trip = self.call("POST", "/rentals", 201, checkout)
+        self.assertEqual(trip["tariff_id"], active["tariff_id"])
+        trip_id = trip["trip_id"]
+        receipt = self.call("POST", f"/rentals/{trip_id}/return", 200, {"station_id": station_id})
+        minutes = (Decimal(str(receipt["duration_seconds"])) / 60).to_integral_value(rounding=ROUND_CEILING)
+        expected = Decimal(tariff["unlock_fee"]) + minutes * Decimal(tariff["price_per_minute"])
+        payment = self.call("GET", f"/rentals/{trip_id}/payment", 200)
+        self.assertEqual(Decimal(str(payment["amount"])), expected)
+        self.call("POST", "/reports/revenue/refresh", 204)
 
 
 if __name__ == "__main__":
